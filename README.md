@@ -1,44 +1,68 @@
-# FastAPI Users Template
+# FastAPI Postgres Template
 
-A starter template for FastAPI projects with authentication already set up: **fastapi-users** (JWT), async SQLAlchemy, and **pytest** tests for register and login. Create a new repo from it and start building your own endpoints and models.
+A starter template for FastAPI projects with authentication already set up: **fastapi-users** (JWT), async SQLAlchemy on **PostgreSQL**, Docker Compose, and **pytest** tests for register and login. Create a new repo from it and start building your own endpoints and models.
 
 ## What's included
 
-- User registration and login (fastapi-users, JWT Bearer)
-- Async SQLAlchemy with SQLite (easy to swap for PostgreSQL)
+- User registration, login, password reset, email verification and user management (fastapi-users, JWT Bearer)
+- Async SQLAlchemy with PostgreSQL (`asyncpg`)
+- `Dockerfile` and `compose.yaml` (Postgres 17 + app)
 - Config through `.env`
-- Pytest suite with a separate test database
+- Pytest suite on a separate SQLite test database (no Postgres needed to run tests)
 - Dependencies managed with [uv](https://docs.astral.sh/uv/)
 
-## Using this template
+## Quick start
 
-1. Click **Use this template** → **Create a new repository** on GitHub
-2. Clone your new repo and set it up:
+### Option A: app locally, Postgres in Docker
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/NEW_PROJECT.git
-cd NEW_PROJECT
-
 uv sync
-cp .env.example .env     # then set your own SECRET_KEY
-uv run python main.py
+cp .env.example .env     # then set your own SECRET
+docker compose up -d db
+uv run main.py
 ```
 
 Docs: http://localhost:8000/docs
 
-Or do the first step from the CLI:
+Postgres is exposed on host port `5433`, so it does not clash with a local Postgres on `5432`.
 
-```bash
-gh repo create NEW_PROJECT --template YOUR_USERNAME/FastAPI-users_template --private --clone
+### Option B: everything in Docker
+
+Create `.env.docker` (it is gitignored):
+
+```env
+SECRET='change-me'
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/app
 ```
 
-## After creating a project
+Then:
+
+```bash
+docker compose up --build
+```
+
+Docs: http://localhost:8000/docs
+
+Tables are created on startup (`create_db_and_tables` in the app lifespan). Data lives in the `pgdata` volume; `docker compose down -v` wipes it.
+
+## Using this template
+
+1. Click **Use this template** → **Create a new repository** on GitHub
+2. Clone your new repo and follow the quick start above
+
+Or from the CLI:
+
+```bash
+gh repo create NEW_PROJECT --template YOUR_USERNAME/fastapi-postgre-template --private --clone
+```
+
+### After creating a project
 
 - [ ] Rename the project in `pyproject.toml` and this README
-- [ ] Set your own `SECRET_KEY` in `.env` (never commit `.env`)
-- [ ] Change `DATABASE_URL` if you don't want SQLite
+- [ ] Set your own `SECRET` in `.env` and `.env.docker` (never commit them)
+- [ ] Change the Postgres password in `compose.yaml` and `DATABASE_URL`
 - [ ] Run `uv run pytest` to check that everything works
-- [ ] Delete the example parts you don't need
+- [ ] Delete the example parts you don't need (e.g. `/authenticated-route`)
 
 ## Project structure
 
@@ -54,7 +78,9 @@ gh repo create NEW_PROJECT --template YOUR_USERNAME/FastAPI-users_template --pri
 ├── test/
 │   ├── conftest.py   # test client and test database
 │   └── test_app.py   # register and login tests
-├── main.py           # entry point
+├── main.py           # entry point (uvicorn)
+├── Dockerfile
+├── compose.yaml
 ├── .env.example
 ├── pyproject.toml
 └── uv.lock
@@ -62,17 +88,23 @@ gh repo create NEW_PROJECT --template YOUR_USERNAME/FastAPI-users_template --pri
 
 ## Extending the template
 
-**Add endpoints:** create them in `app/routes.py` and include the router in `app/app.py`:
+**Add endpoints:** put them on the router in `app/routes.py`. It is already included in `app/app.py`.
 
 ```python
-from app.routes import router
+from fastapi import Depends
+from app.users import current_active_user
 
-app.include_router(router)
+@router.get("/me/hello")
+async def hello(user = Depends(current_active_user)):
+    return {"message": f"Hello {user.email}!"}
 ```
 
 **Add a model:** define it in `app/models.py` under `Base`. Tables are created automatically on startup:
 
 ```python
+from sqlalchemy import String
+from sqlalchemy.orm import Mapped, mapped_column
+
 class Post(Base):
     __tablename__ = "posts"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -81,14 +113,26 @@ class Post(Base):
 
 If you put models in separate files, import them in `db.py` so they register in `Base.metadata`.
 
-> `create_all` only creates missing tables. After changing columns of an existing model, delete `database.db` (or use Alembic migrations).
+> `create_all` only creates missing tables. After changing columns of an existing model, drop the table (or `docker compose down -v`), or set up Alembic migrations.
 
-## Auth endpoints
+## Endpoints
 
-| Method | Path              | Description                                      |
-|--------|-------------------|--------------------------------------------------|
-| POST   | `/auth/register`  | Register (JSON: `email`, `password`)             |
-| POST   | `/auth/jwt/login` | Log in (form data: `username` = email, `password`), returns `access_token` |
+| Method | Path                            | Description                                                         |
+|--------|---------------------------------|---------------------------------------------------------------------|
+| POST   | `/auth/register`                | Register (JSON: `email`, `password`)                                |
+| POST   | `/auth/jwt/login`               | Log in (form data: `username` = email, `password`), returns `access_token` |
+| POST   | `/auth/jwt/logout`              | Log out                                                             |
+| POST   | `/auth/forgot-password`         | Request a reset token (printed to the console)                      |
+| POST   | `/auth/reset-password`          | Reset password with the token                                       |
+| POST   | `/auth/request-verify-token`    | Request a verification token (printed to the console)               |
+| POST   | `/auth/verify`                  | Verify email with the token                                         |
+| GET/PATCH | `/users/me`                  | Current user                                                        |
+| GET/PATCH/DELETE | `/users/{id}`         | User by id (superuser only)                                         |
+| GET    | `/authenticated-route`          | Example protected route                                             |
+
+Protected routes need the header `Authorization: Bearer <access_token>`. Tokens expire after 1 hour.
+
+Reset and verification tokens are only printed (see `UserManager` in `app/users.py`). Hook up an email sender there before production.
 
 ## Tests
 
@@ -96,7 +140,7 @@ If you put models in separate files, import them in `db.py` so they register in 
 uv run pytest
 ```
 
-Tests run against a separate database (`test.db`), so dev data stays untouched.
+Tests use a separate SQLite database (`test.db`), created and dropped for each test, so Postgres does not need to run and dev data stays untouched. `DATABASE_URL` must still be set (e.g. via `.env`), because `app/db.py` reads it on import.
 
 - register: success (`201`), duplicate email (`400`)
 - login: success (`200`), token returned, wrong password (`400`), unknown email (`400`)
@@ -105,12 +149,12 @@ Add new tests to `test/test_app.py` using the `client` fixture from `conftest.py
 
 ## Environment variables
 
-| Variable       | Description                          | Example                                |
-|----------------|--------------------------------------|----------------------------------------|
-| `SECRET_KEY`   | Secret for signing JWT and tokens    | `change-me`                            |
-| `DATABASE_URL` | Database connection string           | `sqlite+aiosqlite:///./database.db`    |
+| Variable       | Description                          | Example                                                      |
+|----------------|--------------------------------------|--------------------------------------------------------------|
+| `SECRET`       | Secret for signing JWT and tokens    | `change-me`                                                  |
+| `DATABASE_URL` | Database connection string (required) | `postgresql+asyncpg://postgres:postgres@localhost:5433/app` |
 
-Generate a key:
+Generate a secret:
 
 ```bash
 python -c "import secrets; print(secrets.token_urlsafe(32))"
